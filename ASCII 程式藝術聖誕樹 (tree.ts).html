@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>tree.ts — ASCII 程式藝術聖誕樹動畫</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入等寬程式碼字體 JetBrains Mono 與繁體中文黑體 -->
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- 引入 FontAwesome 圖示 -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --bg-canvas: #060b12;
+            --bg-ide: #0a0f18;
+            --bg-terminal: #070b12;
+            --border-subtle: rgba(148, 163, 184, 0.14);
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: var(--bg-canvas);
+            color: #e2e8f0;
+            font-family: 'JetBrains Mono', 'Noto Sans TC', monospace;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* 自訂細緻捲軸 */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(6, 11, 18, 0.8);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(100, 116, 139, 0.35);
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(148, 163, 184, 0.55);
+        }
+
+        /* 畫布樣式 */
+        #asciiCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: crosshair;
+        }
+
+        /* IDE 程式碼高亮樣式 */
+        .code-line {
+            display: flex;
+            align-items: baseline;
+            padding: 1px 12px;
+            border-left: 2px solid transparent;
+            transition: background-color 0.2s ease, border-color 0.2s ease;
+            white-space: pre;
+            font-size: 11.5px;
+            line-height: 1.55;
+        }
+
+        @media (min-width: 768px) {
+            .code-line {
+                font-size: 12.5px;
+                line-height: 1.6;
+            }
+        }
+
+        .code-line.active-exec {
+            background: rgba(56, 189, 248, 0.12);
+            border-left-color: #38bdf8;
+        }
+
+        .line-num {
+            display: inline-block;
+            width: 34px;
+            min-width: 34px;
+            text-align: right;
+            padding-right: 14px;
+            color: #475569;
+            user-select: none;
+        }
+
+        .active-exec .line-num {
+            color: #7dd3fc;
+            font-weight: 600;
+        }
+
+        /* TypeScript 語法上色 */
+        .tok-kw { color: #c084fc; }      /* export, const, function, for, if, return */
+        .tok-fn { color: #60a5fa; }      /* fullTree, drawStar, drawGift, firework */
+        .tok-type { color: #2dd4bf; }    /* number, RGB, Cell */
+        .tok-num { color: #fb923c; }     /* 數字 */
+        .tok-str { color: #4ade80; }     /* 字串 */
+        .tok-cm { color: #64748b; font-style: italic; } /* 註解 */
+        .tok-op { color: #94a3b8; }      /* 運算符號 */
+        .tok-const { color: #facc15; }   /* 大寫常數 */
+
+        /* 祝福文字霓虹發光效果 */
+        .greeting-glow {
+            text-shadow:
+                0 0 8px rgba(250, 204, 21, 0.65),
+                0 0 18px rgba(245, 158, 11, 0.35);
+        }
+
+        /* 面板收合過渡 */
+        #ideSection {
+            transition: height 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-screen w-screen overflow-hidden bg-[#060b12]">
+
+    <!-- 頂部極簡狀態列與互動工具欄 (模仿終端機 / IDE 狀態列) -->
+    <header class="h-10 min-h-[40px] px-3 md:px-5 flex items-center justify-between border-b border-slate-800/80 bg-[#070d16]/95 backdrop-blur-md z-30 text-xs">
+        <!-- 左側路徑與狀態 -->
+        <div class="flex items-center gap-2.5 overflow-hidden">
+            <div class="flex items-center gap-1.5">
+                <span class="w-2.5 h-2.5 rounded-full bg-rose-500/80"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-amber-400/80"></span>
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500/80"></span>
+            </div>
+            <span class="text-slate-600 hidden sm:inline">|</span>
+            <div class="flex items-center gap-2 truncate">
+                <span class="text-slate-400 tracking-wider font-medium">PATH:</span>
+                <span class="text-sky-300 font-semibold">tree.ts</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">OK</span>
+            </div>
+        </div>
+
+        <!-- 中間互動控制按鈕 -->
+        <div class="flex items-center gap-1.5 md:gap-2">
+            <button id="replayBtn" title="重新播放建構動畫" class="px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/80 flex items-center gap-1.5 transition active:scale-95">
+                <i class="fa-solid fa-rotate-right text-[10px] text-sky-400"></i>
+                <span class="hidden sm:inline">重播動畫</span>
+            </button>
+            <button id="skipBtn" title="直接跳至完整聖誕樹與煙火" class="px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/80 flex items-center gap-1.5 transition active:scale-95">
+                <i class="fa-solid fa-forward-fast text-[10px] text-amber-400"></i>
+                <span class="hidden sm:inline">直接完成</span>
+            </button>
+            <button id="editMsgBtn" title="自訂底部祝福文字" class="px-2.5 py-1 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/80 flex items-center gap-1.5 transition active:scale-95">
+                <i class="fa-solid fa-pen-to-square text-[10px] text-emerald-400"></i>
+                <span class="hidden md:inline">祝福語</span>
+            </button>
+            <button id="toggleCodeBtn" title="顯示/隱藏底部程式碼面板" class="px-2.5 py-1 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 flex items-center gap-1.5 transition active:scale-95">
+                <i class="fa-solid fa-code text-[10px]"></i>
+                <span id="toggleCodeText" class="hidden sm:inline">隱藏代碼</span>
+            </button>
+        </div>
+
+        <!-- 右側 FPS 與時間計數器 -->
+        <div class="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
+            <span class="hidden lg:inline text-slate-500">點擊夜空施放字元煙火</span>
+            <span id="fpsCounter" class="text-emerald-400">60 FPS</span>
+            <span id="elapsedTimer" class="text-slate-300 w-11 text-right">0.0s</span>
+        </div>
+    </header>
+
+    <!-- 上半部：高解析度 ASCII / 字元矩陣畫布區 -->
+    <main id="canvasContainer" class="relative flex-1 w-full overflow-hidden bg-[#060b12]">
+        <canvas id="asciiCanvas"></canvas>
+
+        <!-- 底部發光節日祝福標語 (可點擊編輯) -->
+        <div id="greetingWrapper" class="absolute bottom-3 left-0 right-0 flex flex-col items-center justify-center pointer-events-none px-4 z-10 transition-opacity duration-500">
+            <div id="greetingDisplay" class="pointer-events-auto cursor-pointer px-4 py-1 rounded-lg bg-[#060b12]/65 backdrop-blur-sm border border-amber-400/20 text-center transition hover:border-amber-400/50">
+                <span id="greetingText" class="greeting-glow text-sm sm:text-base md:text-lg font-bold tracking-[0.14em] text-amber-300">
+                    🎄 MERRY CHRISTMAS • 聖誕快樂 ✨
+                </span>
+            </div>
+        </div>
+
+        <!-- 自訂祝福文字彈出輸入框 (取代 alert/prompt) -->
+        <div id="greetingModal" class="hidden absolute inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-40 p-4">
+            <div class="w-full max-w-md rounded-xl bg-[#0d1522] border border-slate-700 p-4 shadow-2xl">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="text-xs font-semibold text-sky-300 flex items-center gap-2">
+                        <i class="fa-solid fa-terminal"></i> 自訂終端祝福標語
+                    </span>
+                    <button id="closeModalBtn" class="text-slate-400 hover:text-white text-sm">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+                <input id="greetingInput" type="text" maxlength="42" placeholder="輸入你的聖誕祝福語..." class="w-full px-3 py-2 rounded-lg bg-[#060b12] border border-slate-700 text-amber-300 text-sm focus:outline-none focus:border-sky-400 mb-3">
+                <div class="flex justify-end gap-2 text-xs">
+                    <button id="cancelModalBtn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
+                    <button id="saveGreetingBtn" class="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold">套用標語</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 下半部：VS Code / TypeScript (`tree.ts`) 即時程式碼與終端機輸出面板 -->
+    <section id="ideSection" class="h-[38%] min-h-[210px] max-h-[340px] w-full flex flex-col border-t border-slate-800 bg-[#0a0f18] z-20">
+        <!-- 終端機狀態列 (AI Bytes Lab / Running • 60 fps) -->
+        <div class="px-3 md:px-5 py-1.5 bg-[#070b12] border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center gap-3">
+                <span class="text-sky-400 font-semibold flex items-center gap-1.5">
+                    <i class="fa-solid fa-microchip text-[10px]"></i> AI Bytes Lab
+                </span>
+                <span id="telemetryText" class="text-slate-400 font-mono hidden sm:inline">
+                    candles: <span class="text-amber-300">37</span> &nbsp;red: <span class="text-rose-400">27</span> &nbsp;green: <span class="text-emerald-400">10</span> &nbsp;stage: <span id="stageBadge" class="text-sky-300">1/4 OUTLINE</span>
+                </span>
+            </div>
+            <div class="flex items-center gap-3">
+                <span class="px-2 py-0.5 rounded bg-slate-800/80 text-slate-300 border border-slate-700/70">tree.ts</span>
+                <span class="text-emerald-400 flex items-center gap-1.5 font-medium">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                    Running • 60 fps
+                </span>
+            </div>
+        </div>
+
+        <!-- 程式碼即時捲動檢視區 -->
+        <div id="codeViewer" class="flex-1 overflow-y-auto py-2 font-mono select-text">
+            <!-- 由 JavaScript 動態注入帶行號與語法高亮的 tree.ts 程式碼 -->
+        </div>
+    </section>
+
+    <script>
+        /**
+         * tree.ts — ASCII / 字元矩陣聖誕樹創意程式動畫引擎
+         * 100% 忠實還原終端機字元網格逐階段繪製、閃爍彩燈、緞帶禮盒、夜空字元煙火與 IDE 即時程式碼同步。
+         */
+        (function () {
+            const canvas = document.getElementById('asciiCanvas');
+            const ctx = canvas.getContext('2d');
+            const container = document.getElementById('canvasContainer');
+
+            // 程式碼檢視區內容 (對應各動畫階段高亮行號)
+            const CODE_LINES = [
+                { num: 101, stage: 1, html: `<span class="tok-kw">export const</span> <span class="tok-const">GRID</span> = { <span class="tok-op">COLS:</span> <span class="tok-num">96</span>, <span class="tok-op">ROWS:</span> <span class="tok-num">48</span>, <span class="tok-op">APEX:</span> <span class="tok-num">4</span>, <span class="tok-op">BASE:</span> <span class="tok-num">37</span> };` },
+                { num: 102, stage: 1, html: `<span class="tok-kw">function</span> <span class="tok-fn">drawOutlineAndStar</span>(<span class="tok-op">step</span>: <span class="tok-type">number</span>, <span class="tok-op">t</span>: <span class="tok-type">number</span>) {` },
+                { num: 103, stage: 1, html: `  <span class="tok-cm">// Stage 1: 紅橙色左側斜邊攀升 -> 點亮樹頂金星 -> 綠色右側斜邊與底線</span>` },
+                { num: 104, stage: 1, html: `  <span class="tok-kw">const</span> <span class="tok-op">leftProgress</span> = <span class="tok-fn">clamp</span>(<span class="tok-op">step</span> / <span class="tok-num">34</span>, <span class="tok-num">0</span>, <span class="tok-num">1</span>);` },
+                { num: 105, stage: 1, html: `  <span class="tok-kw">if</span> (<span class="tok-op">leftProgress</span> >= <span class="tok-num">1</span>) <span class="tok-fn">igniteTopStar</span>(<span class="tok-const">CX</span>, <span class="tok-const">APEX</span>, <span class="tok-op">t</span>); <span class="tok-cm">// '*', '+', '|', '-'</span>` },
+                { num: 106, stage: 1, html: `  <span class="tok-kw">const</span> <span class="tok-op">rightProgress</span> = <span class="tok-fn">clamp</span>((<span class="tok-op">step</span> - <span class="tok-num">34</span>) / <span class="tok-num">34</span>, <span class="tok-num">0</span>, <span class="tok-num">1</span>);` },
+                { num: 107, stage: 1, html: `}` },
+                { num: 108, stage: 2, html: `<span class="tok-kw">function</span> <span class="tok-fn">fullTree</span>(<span class="tok-op">fillRatio</span>: <span class="tok-type">number</span>, <span class="tok-op">t</span>: <span class="tok-type">number</span>) {` },
+                { num: 109, stage: 2, html: `  <span class="tok-cm">// Stage 2: 逐層填充翡翠綠樹冠字元 (# * + % @ &) 並疊加彩燈與斜向緞帶</span>` },
+                { num: 110, stage: 2, html: `  <span class="tok-kw">for</span> (<span class="tok-kw">let</span> <span class="tok-op">r</span> = <span class="tok-const">APEX</span> + <span class="tok-num">1</span>; <span class="tok-op">r</span> &lt;= <span class="tok-const">BASE</span>; <span class="tok-op">r</span>++) {` },
+                { num: 111, stage: 2, html: `    <span class="tok-kw">const</span> <span class="tok-op">halfW</span> = <span class="tok-fn">Math.round</span>(((<span class="tok-op">r</span> - <span class="tok-const">APEX</span>) / (<span class="tok-const">BASE</span> - <span class="tok-const">APEX</span>)) * <span class="tok-const">MAX_HALF_W</span>);` },
+                { num: 112, stage: 2, html: `    <span class="tok-kw">const</span> <span class="tok-op">garland</span> = (<span class="tok-op">r</span> + <span class="tok-op">c</span> * <span class="tok-num">0.45</span>) % <span class="tok-num">6</span> &lt; <span class="tok-num">1.1</span>; <span class="tok-cm">// 螺旋裝飾燈串</span>` },
+                { num: 113, stage: 2, html: `    <span class="tok-fn">putCell</span>(<span class="tok-op">c</span>, <span class="tok-op">r</span>, <span class="tok-op">glyph</span>, <span class="tok-op">garland</span> ? <span class="tok-fn">twinkleColor</span>(<span class="tok-op">t</span>) : <span class="tok-fn">emeraldShade</span>(<span class="tok-op">r</span>, <span class="tok-op">c</span>));` },
+                { num: 114, stage: 2, html: `  }` },
+                { num: 115, stage: 2, html: `}` },
+                { num: 116, stage: 3, html: `<span class="tok-kw">function</span> <span class="tok-fn">drawTrunkAndGifts</span>(<span class="tok-op">progress</span>: <span class="tok-type">number</span>) {` },
+                { num: 117, stage: 3, html: `  <span class="tok-cm">// Stage 3: 繪製中央暖棕色樹幹 (| # H) 與地平線上的 4 個十字緞帶禮盒</span>` },
+                { num: 118, stage: 3, html: `  <span class="tok-fn">drawTrunk</span>(<span class="tok-const">CX</span>, <span class="tok-const">BASE</span> + <span class="tok-num">1</span>, <span class="tok-num">4</span>, <span class="tok-str">'#8b5a2b'</span>);` },
+                { num: 119, stage: 3, html: `  <span class="tok-const">GIFTS</span>.<span class="tok-fn">forEach</span>(<span class="tok-op">g</span> =&gt; <span class="tok-fn">drawGiftBox</span>(<span class="tok-op">g.x</span>, <span class="tok-op">g.y</span>, <span class="tok-op">g.w</span>, <span class="tok-op">g.h</span>, <span class="tok-op">g.box</span>, <span class="tok-op">g.ribbon</span>));` },
+                { num: 120, stage: 3, html: `}` },
+                { num: 121, stage: 4, html: `<span class="tok-kw">function</span> <span class="tok-fn">firework</span>(<span class="tok-op">cx</span>: <span class="tok-type">number</span>, <span class="tok-op">cy</span>: <span class="tok-type">number</span>, <span class="tok-op">age</span>: <span class="tok-type">number</span>, <span class="tok-op">palette</span>: <span class="tok-type">RGB</span>[]) {` },
+                { num: 122, stage: 4, html: `  <span class="tok-cm">// Stage 4: 夜空左右兩側施放圓形擴散 ASCII 煙火 (* + o .) 與持續閃爍</span>` },
+                { num: 123, stage: 4, html: `  <span class="tok-kw">for</span> (<span class="tok-kw">let</span> <span class="tok-op">k</span> = <span class="tok-num">0</span>; <span class="tok-op">k</span> &lt; <span class="tok-num">24</span>; <span class="tok-op">k</span>++) {` },
+                { num: 124, stage: 4, html: `    <span class="tok-kw">const</span> <span class="tok-op">ang</span> = (<span class="tok-op">k</span> / <span class="tok-num">24</span>) * <span class="tok-const">Math</span>.<span class="tok-const">PI</span> * <span class="tok-num">2</span>;` },
+                { num: 125, stage: 4, html: `    <span class="tok-fn">putCell</span>(<span class="tok-op">cx</span> + <span class="tok-fn">cos</span>(<span class="tok-op">ang</span>) * <span class="tok-op">r</span> * <span class="tok-num">1.85</span>, <span class="tok-op">cy</span> + <span class="tok-fn">sin</span>(<span class="tok-op">ang</span>) * <span class="tok-op">r</span>, <span class="tok-str">'*'</span>, <span class="tok-op">color</span>);` },
+                { num: 126, stage: 4, html: `  }` },
+                { num: 127, stage: 4, html: `}` }
+            ];
+
+            // 渲染程式碼檢視器
+            const codeViewer = document.getElementById('codeViewer');
+            codeViewer.innerHTML = CODE_LINES.map(line => `
+                <div class="code-line" data-stage="${line.stage}" id="code-line-${line.num}">
+                    <span class="line-num">${line.num}</span>
+                    <span>${line.html}</span>
+                </div>
+            `).join('');
+
+            let lastHighlightedStage = -1;
+            function updateCodeHighlight(stage) {
+                if (lastHighlightedStage === stage) return;
+                lastHighlightedStage = stage;
+
+                const stageNames = {
+                    1: '1/4 OUTLINE & STAR',
+                    2: '2/4 CANOPY & LIGHTS',
+                    3: '3/4 TRUNK & GIFTS',
+                    4: '4/4 SKY FIREWORKS'
+                };
+                const badge = document.getElementById('stageBadge');
+                if (badge) badge.textContent = stageNames[stage] || 'RUNNING';
+
+                let firstActiveEl = null;
+                document.querySelectorAll('.code-line').forEach(el => {
+                    const lineStage = parseInt(el.dataset.stage, 10);
+                    if (lineStage === stage) {
+                        el.classList.add('active-exec');
+                        if (!firstActiveEl) firstActiveEl = el;
+                    } else {
+                        el.classList.remove('active-exec');
+                    }
+                });
+
+                if (firstActiveEl) {
+                    firstActiveEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+            }
+
+            // 畫布與字元網格參數
+            let width = 0;
+            let height = 0;
+            let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+            // 邏輯字元網格解析度 (寬 96 欄 x 高 46 列，保持終端機清晰比例)
+            const COLS = 96;
+            const ROWS = 46;
+            let cellW = 10;
+            let cellH = 16;
+            let gridOffsetX = 0;
+            let gridOffsetY = 0;
+
+            function resizeCanvas() {
+                const rect = container.getBoundingClientRect();
+                width = rect.width;
+                height = rect.height;
+                dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+                canvas.width = width * dpr;
+                canvas.height = height * dpr;
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+                // 計算最適合視窗的等寬字元單元格大小 (留出底部祝福語空間)
+                const usableHeight = Math.max(200, height - 38);
+                const maxCellH = usableHeight / ROWS;
+                const maxCellW = (width - 16) / COLS;
+
+                // 等寬字體高寬比約為 1.65 : 1
+                cellH = Math.max(8, Math.min(maxCellH, maxCellW * 1.68));
+                cellW = cellH / 1.65;
+
+                gridOffsetX = (width - COLS * cellW) / 2;
+                gridOffsetY = Math.max(6, (usableHeight - ROWS * cellH) / 2);
+            }
+
+            window.addEventListener('resize', resizeCanvas);
+
+            // 字元矩陣緩衝區 (每幀清空並寫入)
+            const grid = Array.from({ length: ROWS }, () =>
+                Array.from({ length: COLS }, () => ({ char: ' ', color: '#ffffff', glow: false }))
+            );
+
+            function clearGrid() {
+                for (let r = 0; r < ROWS; r++) {
+                    for (let c = 0; c < COLS; c++) {
+                        grid[r][c].char = ' ';
+                        grid[r][c].glow = false;
+                    }
+                }
+            }
+
+            function putCell(c, r, char, color, glow = false) {
+                const col = Math.round(c);
+                const row = Math.round(r);
+                if (row >= 0 && row < ROWS && col >= 0 && col < COLS) {
+                    grid[row][col].char = char;
+                    grid[row][col].color = color;
+                    grid[row][col].glow = glow;
+                }
+            }
+
+            // 聖誕樹幾何與預先生成的靜態結構表
+            const CX = Math.floor(COLS / 2); // 48
+            const APEX_ROW = 5;
+            const BASE_ROW = 35;
+            const MAX_HALF_W = 24;
+            const TRUNK_H = 4;
+            const GROUND_ROW = BASE_ROW + TRUNK_H; // 39
+
+            // 背景星空粒子
+            const bgStars = [];
+            const STAR_CHARS = ['.', '*', '+', '·', '✦'];
+            function initStars() {
+                bgStars.length = 0;
+                for (let i = 0; i < 135; i++) {
+                    bgStars.push({
+                        c: Math.floor(Math.random() * COLS),
+                        r: Math.floor(Math.random() * (GROUND_ROW - 1)),
+                        char: STAR_CHARS[Math.floor(Math.random() * STAR_CHARS.length)],
+                        speed: 0.03 + Math.random() * 0.06,
+                        phase: Math.random() * Math.PI * 2,
+                        tint: Math.random() > 0.75 ? '#7dd3fc' : (Math.random() > 0.5 ? '#fde68a' : '#94a3b8')
+                    });
+                }
+            }
+
+            // 預先生成樹冠內部每個網格的固定字元、綠色深淺與彩燈屬性
+            const FOLIAGE_CHARS = ['#', '*', '+', '%', '@', '&', '=', ':', '.'];
+            const EMERALD_SHADES = ['#059669', '#10b981', '#047857', '#34d399', '#16a34a', '#15803d'];
+            const ORNAMENT_COLORS = ['#ff3b5c', '#ffd700', '#00f0ff', '#c084fc', '#fb923c', '#ffffff'];
+            const ORNAMENT_CHARS = ['@', 'O', '*', 'o', '✦', '♦'];
+
+            const canopyCells = [];
+            function buildCanopyData() {
+                canopyCells.length = 0;
+                for (let r = APEX_ROW + 1; r <= BASE_ROW; r++) {
+                    const progress = (r - APEX_ROW) / (BASE_ROW - APEX_ROW);
+                    // 加入微幅波浪階層感，讓樹枝看起來更有層次
+                    const tierWave = Math.sin(progress * Math.PI * 6) * 1.1;
+                    const halfW = Math.max(1, Math.round(progress * MAX_HALF_W + tierWave));
+
+                    for (let c = CX - halfW; c <= CX + halfW; c++) {
+                        // 判斷是否為斜向裝飾燈串 (Garland)
+                        const diag1 = Math.abs(((r - APEX_ROW) + (c - CX) * 0.55) % 6.5);
+                        const isGarland = diag1 < 0.95 && r > APEX_ROW + 2;
+
+                        // 隨機閃爍彩燈球
+                        const hash = Math.sin(r * 12.9898 + c * 78.233) * 43758.5453;
+                        const rnd = hash - Math.floor(hash);
+                        const isOrnament = !isGarland && rnd > 0.87 && Math.abs(c - CX) < halfW;
+
+                        const charIdx = Math.floor(((Math.sin(r * 3.1 + c * 1.7) + 1) * 0.5) * FOLIAGE_CHARS.length);
+                        const shadeIdx = Math.floor(((Math.cos(r * 2.3 - c * 1.9) + 1) * 0.5) * EMERALD_SHADES.length);
+
+                        canopyCells.push({
+                            r,
+                            c,
+                            progress,
+                            char: FOLIAGE_CHARS[charIdx % FOLIAGE_CHARS.length],
+                            greenColor: EMERALD_SHADES[shadeIdx % EMERALD_SHADES.length],
+                            isGarland,
+                            isOrnament,
+                            ornamentChar: ORNAMENT_CHARS[Math.floor(rnd * 100) % ORNAMENT_CHARS.length],
+                            ornamentColor: ORNAMENT_COLORS[Math.floor(rnd * 50) % ORNAMENT_COLORS.length],
+                            phase: rnd * Math.PI * 2
+                        });
+                    }
+                }
+            }
+
+            // 樹下 4 個多彩十字緞帶禮盒配置
+            const GIFTS = [
+                { x: CX - 15, y: GROUND_ROW, w: 7, h: 4, box: '#ef4444', ribbon: '#facc15' }, // 左遠：紅盒金緞帶
+                { x: CX - 7,  y: GROUND_ROW, w: 5, h: 3, box: '#06b6d4', ribbon: '#ffffff' }, // 左近：青藍盒白緞帶
+                { x: CX + 4,  y: GROUND_ROW, w: 6, h: 3, box: '#a855f7', ribbon: '#fde047' }, // 右近：紫盒亮黃緞帶
+                { x: CX + 11, y: GROUND_ROW, w: 7, h: 4, box: '#f59e0b', ribbon: '#f43f5e' }  // 右遠：金橘盒紅緞帶
+            ];
+
+            // 夜空 ASCII 煙火陣列
+            const fireworks = [];
+            const FW_PALETTES = [
+                ['#ff3b5c', '#ffd700', '#ffffff'],
+                ['#00f0ff', '#38bdf8', '#e0f2fe'],
+                ['#c084fc', '#f472b6', '#fde047'],
+                ['#4ade80', '#facc15', '#fb923c']
+            ];
+
+            function spawnAsciiFirework(col, row) {
+                const palette = FW_PALETTES[Math.floor(Math.random() * FW_PALETTES.length)];
+                fireworks.push({
+                    c: col,
+                    r: row,
+                    age: 0,
+                    maxAge: 58,
+                    maxRadius: 6.5 + Math.random() * 3.0,
+                    rays: 20,
+                    palette
+                });
+            }
+
+            // 動畫時間軸控制 (60 FPS 基準)
+            // Stage 1: 0.0s ~ 2.4s (左右斜邊輪廓與樹頂金星)
+            // Stage 2: 2.4s ~ 4.8s (樹冠層層填充與彩燈緞帶)
+            // Stage 3: 4.8s ~ 6.2s (暖棕樹幹與 4 個十字緞帶禮盒)
+            // Stage 4: 6.2s ~ ∞    (夜空左右煙火連發與持續閃爍)
+            let startTime = performance.now();
+            let autoFireworkTimer = 0;
+            let prevAutoSide = 0;
+
+            function resetAnimation() {
+                startTime = performance.now();
+                fireworks.length = 0;
+                autoFireworkTimer = 0;
+            }
+
+            function skipToFinale() {
+                startTime = performance.now() - 6400;
+                fireworks.length = 0;
+                spawnAsciiFirework(19, 11);
+                spawnAsciiFirework(COLS - 19, 13);
+            }
+
+            /**
+             * 繪製單一階段函數
+             */
+            function renderStage1OutlineAndStar(elapsedSec, time) {
+                // 左斜邊：從左下 (CX - MAX_HALF_W, BASE_ROW) 攀升至頂點 (CX, APEX_ROW) (0.0s ~ 1.0s)
+                const leftProg = Math.min(1, elapsedSec / 1.0);
+                const totalSteps = BASE_ROW - APEX_ROW;
+                const leftSteps = Math.floor(leftProg * totalSteps);
+                const leftChars = ['/', '#', 'X', '%'];
+
+                for (let i = 0; i <= leftSteps; i++) {
+                    const r = BASE_ROW - i;
+                    const p = (r - APEX_ROW) / totalSteps;
+                    const c = Math.round(CX - p * MAX_HALF_W);
+                    const ch = leftChars[i % leftChars.length];
+                    const col = i % 2 === 0 ? '#ff4d4d' : '#ff944d';
+                    putCell(c, r, ch, col, true);
+                }
+
+                // 樹頂發光金星 (0.95s 起點亮並持續脈動)
+                if (elapsedSec >= 0.95) {
+                    const pulse = Math.sin(time * 0.12) > 0;
+                    const starGold = '#ffd700';
+                    const starWhite = '#fffbeb';
+                    putCell(CX, APEX_ROW - 1, '*', starWhite, true);
+                    putCell(CX, APEX_ROW - 2, pulse ? '|' : '+', starGold, true);
+                    putCell(CX - 1, APEX_ROW - 1, '-', starGold, true);
+                    putCell(CX + 1, APEX_ROW - 1, '-', starGold, true);
+                    putCell(CX - 2, APEX_ROW - 1, pulse ? '.' : '*', '#f59e0b', true);
+                    putCell(CX + 2, APEX_ROW - 1, pulse ? '.' : '*', '#f59e0b', true);
+                    putCell(CX, APEX_ROW, '*', starWhite, true);
+                }
+
+                // 右斜邊：從頂點 (CX, APEX_ROW) 下降至右下 (CX + MAX_HALF_W, BASE_ROW) (1.1s ~ 2.1s)
+                if (elapsedSec > 1.1) {
+                    const rightProg = Math.min(1, (elapsedSec - 1.1) / 1.0);
+                    const rightSteps = Math.floor(rightProg * totalSteps);
+                    const rightChars = ['\\', '#', '@', '*'];
+
+                    for (let i = 0; i <= rightSteps; i++) {
+                        const r = APEX_ROW + i;
+                        const p = i / totalSteps;
+                        const c = Math.round(CX + p * MAX_HALF_W);
+                        const ch = rightChars[i % rightChars.length];
+                        const col = i % 2 === 0 ? '#10b981' : '#34d399';
+                        putCell(c, r, ch, col, true);
+                    }
+                }
+
+                // 樹冠底部水平橫線 (2.05s ~ 2.4s)
+                if (elapsedSec > 2.05) {
+                    const baseProg = Math.min(1, (elapsedSec - 2.05) / 0.35);
+                    const span = Math.floor(baseProg * MAX_HALF_W);
+                    for (let dc = -span; dc <= span; dc++) {
+                        putCell(CX + dc, BASE_ROW, dc % 2 === 0 ? '=' : '~', '#10b981', false);
+                    }
+                }
+            }
+
+            function renderStage2CanopyAndLights(elapsedSec, time) {
+                const fillProg = Math.min(1, (elapsedSec - 2.4) / 2.2);
+                // 由樹頂逐層向下掃描填滿樹冠
+                const maxVisibleRow = APEX_ROW + 1 + fillProg * (BASE_ROW - APEX_ROW);
+
+                for (let i = 0; i < canopyCells.length; i++) {
+                    const cell = canopyCells[i];
+                    if (cell.r > maxVisibleRow) continue;
+
+                    // 掃描前緣高光效果
+                    const isScanEdge = fillProg < 1 && Math.abs(cell.r - maxVisibleRow) < 1.1;
+                    if (isScanEdge) {
+                        putCell(cell.c, cell.r, '+', '#a7f3d0', true);
+                        continue;
+                    }
+
+                    if (cell.isGarland) {
+                        // 斜向彩燈緞帶
+                        const wave = Math.sin(time * 0.1 + cell.c * 0.35 + cell.r * 0.2);
+                        const garlandColor = wave > 0.2 ? '#facc15' : (wave < -0.2 ? '#fb7185' : '#38bdf8');
+                        putCell(cell.c, cell.r, wave > 0 ? '*' : '~', garlandColor, true);
+                    } else if (cell.isOrnament) {
+                        // 閃爍裝飾彩球
+                        const blink = Math.sin(time * 0.09 + cell.phase);
+                        if (blink > -0.35) {
+                            putCell(cell.c, cell.r, cell.ornamentChar, cell.ornamentColor, true);
+                        } else {
+                            putCell(cell.c, cell.r, cell.char, cell.greenColor, false);
+                        }
+                    } else {
+                        // 翡翠綠層次針葉
+                        putCell(cell.c, cell.r, cell.char, cell.greenColor, false);
+                    }
+                }
+            }
+
+            function renderStage3TrunkAndGifts(elapsedSec) {
+                const stageProg = Math.min(1, (elapsedSec - 4.8) / 1.3);
+
+                // 1. 暖棕色樹幹 (| # H)
+                const trunkRows = Math.ceil(Math.min(1, stageProg * 1.6) * TRUNK_H);
+                const trunkChars = ['|', '#', 'H', '#'];
+                for (let dr = 1; dr <= trunkRows; dr++) {
+                    const r = BASE_ROW + dr;
+                    for (let dc = -2; dc <= 2; dc++) {
+                        const ch = Math.abs(dc) === 2 ? '|' : trunkChars[(dr + dc + 4) % trunkChars.length];
+                        const color = dc === 0 ? '#a16207' : '#854d0e';
+                        putCell(CX + dc, r, ch, color, false);
+                    }
+                }
+
+                // 2. 樹下 4 個十字緞帶禮盒
+                if (stageProg > 0.25) {
+                    const giftProg = Math.min(1, (stageProg - 0.25) / 0.75);
+                    GIFTS.forEach((g, idx) => {
+                        // 依序出現 4 個禮盒
+                        if (giftProg < idx * 0.2) return;
+                        const midX = Math.floor(g.w / 2);
+                        const midY = Math.floor(g.h / 2);
+
+                        for (let dy = 0; dy < g.h; dy++) {
+                            const r = g.y - dy;
+                            for (let dx = 0; dx < g.w; dx++) {
+                                const c = g.x + dx;
+                                const isVertRibbon = dx === midX;
+                                const isHorzRibbon = dy === midY;
+                                if (isVertRibbon && isHorzRibbon) {
+                                    putCell(c, r, '+', g.ribbon, true);
+                                } else if (isVertRibbon) {
+                                    putCell(c, r, '|', g.ribbon, true);
+                                } else if (isHorzRibbon) {
+                                    putCell(c, r, '-', g.ribbon, true);
+                                } else {
+                                    putCell(c, r, '#', g.box, false);
+                                }
+                            }
+                        }
+                        // 禮盒頂部蝴蝶結
+                        putCell(g.x + midX - 1, g.y - g.h, '(', g.ribbon, true);
+                        putCell(g.x + midX,     g.y - g.h, '*', '#ffffff', true);
+                        putCell(g.x + midX + 1, g.y - g.h, ')', g.ribbon, true);
+                    });
+                }
+            }
+
+            function updateAndRenderFireworks() {
+                for (let i = fireworks.length - 1; i >= 0; i--) {
+                    const fw = fireworks[i];
+                    fw.age += 1;
+                    if (fw.age > fw.maxAge) {
+                        fireworks.splice(i, 1);
+                        continue;
+                    }
+
+                    const progress = fw.age / fw.maxAge;
+                    const radius = Math.sin(progress * Math.PI * 0.75) * fw.maxRadius;
+                    const glyph = progress < 0.35 ? '*' : (progress < 0.7 ? '+' : (progress < 0.9 ? 'o' : '.'));
+
+                    // 中心閃光
+                    if (progress < 0.25) {
+                        putCell(fw.c, fw.r, '@', '#ffffff', true);
+                    }
+
+                    // 外圈與內圈圓形擴散字元
+                    for (let k = 0; k < fw.rays; k++) {
+                        const angle = (k / fw.rays) * Math.PI * 2 + fw.age * 0.02;
+                        // 水平乘上 1.75 補償等寬字元長寬比，使煙火呈現正圓形
+                        const dc = Math.cos(angle) * radius * 1.75;
+                        const dr = Math.sin(angle) * radius + progress * 1.4; // 微幅重力下墜
+                        const color = fw.palette[k % fw.palette.length];
+                        putCell(fw.c + dc, fw.r + dr, glyph, color, progress < 0.75);
+
+                        // 內層副星火
+                        if (progress > 0.2 && progress < 0.8 && k % 2 === 0) {
+                            putCell(fw.c + dc * 0.55, fw.r + dr * 0.55, '.', '#ffffff', false);
+                        }
+                    }
+                }
+            }
+
+            // FPS 計算變數
+            let frameCount = 0;
+            let lastFpsUpdate = performance.now();
+            const fpsCounterEl = document.getElementById('fpsCounter');
+            const elapsedTimerEl = document.getElementById('elapsedTimer');
+
+            /**
+             * 主動畫迴圈 (60 FPS)
+             */
+            function renderLoop(now) {
+                const elapsedMs = now - startTime;
+                const elapsedSec = elapsedMs / 1000;
+                const tick = elapsedSec * 60;
+
+                // 更新頂部計時與 FPS 顯示
+                elapsedTimerEl.textContent = elapsedSec.toFixed(1) + 's';
+                frameCount++;
+                if (now - lastFpsUpdate >= 500) {
+                    const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
+                    fpsCounterEl.textContent = Math.min(60, fps) + ' FPS';
+                    frameCount = 0;
+                    lastFpsUpdate = now;
+                }
+
+                // 判斷目前所處動畫階段
+                let currentStage = 1;
+                if (elapsedSec >= 6.1) currentStage = 4;
+                else if (elapsedSec >= 4.8) currentStage = 3;
+                else if (elapsedSec >= 2.4) currentStage = 2;
+
+                updateCodeHighlight(currentStage);
+
+                // 清空字元矩陣與畫布背景
+                clearGrid();
+                ctx.fillStyle = '#060b12';
+                ctx.fillRect(0, 0, width, height);
+
+                // 1. 繪製背景閃爍星塵
+                for (let i = 0; i < bgStars.length; i++) {
+                    const s = bgStars[i];
+                    const twinkle = Math.sin(tick * s.speed + s.phase);
+                    if (twinkle > -0.2) {
+                        putCell(s.c, s.r, twinkle > 0.65 ? '*' : s.char, s.tint, twinkle > 0.75);
+                    }
+                }
+
+                // 2. 繪製微弱地平線
+                const horizonHalf = Math.min(42, Math.floor(COLS * 0.44));
+                for (let dc = -horizonHalf; dc <= horizonHalf; dc++) {
+                    putCell(CX + dc, GROUND_ROW + 1, dc % 4 === 0 ? '·' : '-', '#1e293b', false);
+                }
+
+                // 3. 依階段疊加繪製聖誕樹與節日元素
+                renderStage1OutlineAndStar(elapsedSec, tick);
+
+                if (elapsedSec >= 2.4) {
+                    renderStage2CanopyAndLights(elapsedSec, tick);
+                }
+
+                if (elapsedSec >= 4.8) {
+                    renderStage3TrunkAndGifts(elapsedSec);
+                }
+
+                // 4. Stage 4 自動定時於夜空左右兩側施放 ASCII 煙火
+                if (elapsedSec >= 6.1) {
+                    autoFireworkTimer++;
+                    if (autoFireworkTimer === 1 || autoFireworkTimer % 52 === 0) {
+                        prevAutoSide = prevAutoSide === 0 ? 1 : 0;
+                        const fwCol = prevAutoSide === 0
+                            ? 14 + Math.floor(Math.random() * 11)
+                            : COLS - 14 - Math.floor(Math.random() * 11);
+                        const fwRow = 8 + Math.floor(Math.random() * 11);
+                        spawnAsciiFirework(fwCol, fwRow);
+                    }
+                }
+
+                // 5. 更新並繪製所有夜空煙火 (包含自動與使用者點擊)
+                updateAndRenderFireworks();
+
+                // 6. 將字元矩陣批量渲染至 Canvas
+                ctx.font = `600 ${Math.floor(cellH * 0.92)}px "JetBrains Mono", monospace`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+
+                for (let r = 0; r < ROWS; r++) {
+                    const py = gridOffsetY + r * cellH + cellH * 0.5;
+                    for (let c = 0; c < COLS; c++) {
+                        const cell = grid[r][c];
+                        if (cell.char === ' ') continue;
+
+                        const px = gridOffsetX + c * cellW + cellW * 0.5;
+                        if (cell.glow) {
+                            ctx.shadowColor = cell.color;
+                            ctx.shadowBlur = 8;
+                        } else {
+                            ctx.shadowBlur = 0;
+                        }
+                        ctx.fillStyle = cell.color;
+                        ctx.fillText(cell.char, px, py);
+                    }
+                }
+                ctx.shadowBlur = 0;
+
+                requestAnimationFrame(renderLoop);
+            }
+
+            // 互動事件：點擊夜空任意位置施放自訂 ASCII 煙火
+            canvas.addEventListener('pointerdown', (e) => {
+                const rect = canvas.getBoundingClientRect();
+                const clickX = e.clientX - rect.left;
+                const clickY = e.clientY - rect.top;
+
+                const col = Math.floor((clickX - gridOffsetX) / cellW);
+                const row = Math.floor((clickY - gridOffsetY) / cellH);
+
+                if (col >= 2 && col < COLS - 2 && row >= 2 && row < GROUND_ROW) {
+                    spawnAsciiFirework(col, row);
+                }
+            });
+
+            // 頂部工具欄按鈕綁定
+            document.getElementById('replayBtn').addEventListener('click', resetAnimation);
+            document.getElementById('skipBtn').addEventListener('click', skipToFinale);
+
+            // 顯示/隱藏底部程式碼面板
+            const ideSection = document.getElementById('ideSection');
+            const toggleCodeBtn = document.getElementById('toggleCodeBtn');
+            const toggleCodeText = document.getElementById('toggleCodeText');
+            let isCodeVisible = true;
+
+            toggleCodeBtn.addEventListener('click', () => {
+                isCodeVisible = !isCodeVisible;
+                if (isCodeVisible) {
+                    ideSection.style.display = 'flex';
+                    toggleCodeText.textContent = '隱藏代碼';
+                } else {
+                    ideSection.style.display = 'none';
+                    toggleCodeText.textContent = '顯示代碼';
+                }
+                resizeCanvas();
+            });
+
+            // 自訂祝福標語 Modal 互動
+            const greetingModal = document.getElementById('greetingModal');
+            const greetingInput = document.getElementById('greetingInput');
+            const greetingText = document.getElementById('greetingText');
+
+            function openGreetingModal() {
+                greetingInput.value = greetingText.textContent.trim();
+                greetingModal.classList.remove('hidden');
+                greetingInput.focus();
+            }
+
+            function closeGreetingModal() {
+                greetingModal.classList.add('hidden');
+            }
+
+            function saveGreeting() {
+                const val = greetingInput.value.trim();
+                if (val) {
+                    greetingText.textContent = val;
+                }
+                closeGreetingModal();
+            }
+
+            document.getElementById('editMsgBtn').addEventListener('click', openGreetingModal);
+            document.getElementById('greetingDisplay').addEventListener('click', openGreetingModal);
+            document.getElementById('closeModalBtn').addEventListener('click', closeGreetingModal);
+            document.getElementById('cancelModalBtn').addEventListener('click', closeGreetingModal);
+            document.getElementById('saveGreetingBtn').addEventListener('click', saveGreeting);
+            greetingInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') saveGreeting();
+                if (e.key === 'Escape') closeGreetingModal();
+            });
+
+            // 初始化啟動
+            window.onload = function () {
+                resizeCanvas();
+                initStars();
+                buildCanopyData();
+                startTime = performance.now();
+                requestAnimationFrame(renderLoop);
+            };
+        })();
+    </script>
+</body>
+</html>
